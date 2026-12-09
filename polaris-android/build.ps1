@@ -1,13 +1,22 @@
-param([string]$Destination, [string]$ToolsDirectory, [string]$SigningDirectory)
+param([string]$Destination, [string]$ToolsDirectory, [string]$SigningDirectory, [string]$SdkDirectory, [string]$JavaDirectory)
 $ErrorActionPreference = 'Stop'
 $project = $PSScriptRoot
 $workspace = Split-Path $project
-$tools = if ($ToolsDirectory) { (Resolve-Path -LiteralPath $ToolsDirectory).Path } else { Join-Path $workspace 'android-tools' }
-$jdk = (Get-ChildItem -LiteralPath (Join-Path $tools 'jdk') -Directory | Select-Object -First 1).FullName
+if ($ToolsDirectory) {
+    $tools = (Resolve-Path -LiteralPath $ToolsDirectory).Path
+    $jdk = (Get-ChildItem -LiteralPath (Join-Path $tools 'jdk') -Directory | Select-Object -First 1).FullName
+    $buildTools = Join-Path $tools 'buildtools/android-15'
+    $jar = Join-Path $tools 'platform/android-35/android.jar'
+} else {
+    $sdk = if ($SdkDirectory) { $SdkDirectory } elseif ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { Join-Path $env:LOCALAPPDATA 'Android/Sdk' }
+    $jdk = if ($JavaDirectory) { $JavaDirectory } elseif ($env:JAVA_HOME) { $env:JAVA_HOME } else { 'C:\Program Files\Android\Android Studio\jbr' }
+    $buildTools = Join-Path $sdk 'build-tools/35.0.0'
+    $jar = Join-Path $sdk 'platforms/android-35/android.jar'
+}
+if (!(Test-Path -LiteralPath (Join-Path $jdk 'bin/javac.exe'))) { throw "JDK not found: $jdk. Pass -JavaDirectory." }
+if (!(Test-Path -LiteralPath $jar) -or !(Test-Path -LiteralPath (Join-Path $buildTools 'aapt2.exe'))) { throw 'Install Android SDK Platform 35 and Build Tools 35.0.0; pass -SdkDirectory.' }
 $env:JAVA_HOME = $jdk
 $env:Path = (Join-Path $jdk 'bin') + ';' + $env:Path
-$buildTools = Join-Path $tools 'buildtools/android-15'
-$jar = Join-Path $tools 'platform/android-35/android.jar'
 $build = Join-Path $project 'build'
 $generated = Join-Path $build 'generated'
 $classes = Join-Path $build 'classes'
@@ -33,20 +42,11 @@ $signing = if ($SigningDirectory) { (Resolve-Path -LiteralPath $SigningDirectory
 if (!$SigningDirectory) { New-Item -ItemType Directory -Force -Path $signing | Out-Null }
 $key = Join-Path $signing 'polaris.p12'
 $password = Join-Path $signing 'password.txt'
-if ($SigningDirectory -and (!(Test-Path -LiteralPath $key) -or !(Test-Path -LiteralPath $password))) {
+if (!(Test-Path -LiteralPath $key) -or !(Test-Path -LiteralPath $password)) {
     throw 'The supplied signing directory must contain the existing update key.'
-}
-if (!(Test-Path -LiteralPath $key)) {
-    $randomBytes = [Security.Cryptography.RandomNumberGenerator]::GetBytes(36)
-    [IO.File]::WriteAllText($password, [Convert]::ToBase64String($randomBytes))
 }
 $env:POLARIS_APK_STOREPASS = [IO.File]::ReadAllText($password)
 try {
-    if (!(Test-Path -LiteralPath $key)) {
-        Invoke-AndroidTool 'keytool.exe' @('-genkeypair','-noprompt','-keystore',$key,'-storetype','PKCS12',
-            '-storepass:env','POLARIS_APK_STOREPASS','-alias','polaris','-keyalg','RSA','-keysize','3072',
-            '-validity','10000','-dname','CN=Polaris Planner')
-    }
     Invoke-AndroidTool (Join-Path $buildTools 'apksigner.bat') @('sign','--ks',$key,'--ks-key-alias','polaris',
         '--ks-pass','env:POLARIS_APK_STOREPASS','--v4-signing-enabled','false',
         '--out',$Destination,(Join-Path $build 'aligned.apk'))

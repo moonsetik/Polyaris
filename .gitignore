@@ -1,0 +1,12 @@
+# Local build artifacts and secrets
+**/build/
+**/signing/
+**/Polaris-signing-private/
+**/portable-tools/
+**/android-tools/
+*.p12
+*.jks
+*.keystore
+password.txt
+Polaris-backup*.json
+*.apk

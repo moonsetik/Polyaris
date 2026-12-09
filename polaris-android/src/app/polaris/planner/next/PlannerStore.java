@@ -1,4 +1,4 @@
-package app.polaris.planner;
+package app.polaris.planner.next;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -53,6 +53,7 @@ final class PlannerStore {
     static final class Entry {
         String id = UUID.randomUUID().toString();
         boolean event;
+        boolean weekly;
         String title = "";
         LocalDate date;
         LocalTime time;
@@ -74,6 +75,7 @@ final class PlannerStore {
 
         Entry copy() {
             Entry copy = new Entry(event, date);
+            copy.weekly = weekly;
             copy.id = id;
             copy.title = title;
             copy.time = time;
@@ -166,6 +168,59 @@ final class PlannerStore {
         delivered.addAll(preferences.getStringSet("delivered", new HashSet<>()));
     }
 
+    String exportData() throws JSONException {
+        JSONArray data = new JSONArray();
+        JSONArray noteData = new JSONArray();
+        for (Entry entry : entries) data.put(writeEntry(entry));
+        for (Note note : notes) noteData.put(writeNote(note));
+        return new JSONObject().put("format", "polaris-backup").put("version", 1)
+                .put("entries", data).put("notes", noteData).toString(2);
+    }
+
+    String importData(String content) throws JSONException {
+        JSONObject data = new JSONObject(content);
+        if (!"polaris-backup".equals(data.optString("format")) || data.optInt("version") != 1)
+            throw new JSONException("Unknown backup format");
+        JSONArray incomingEntries = data.getJSONArray("entries");
+        JSONArray incomingNotes = data.getJSONArray("notes");
+        ArrayList<Entry> newEntries = new ArrayList<>();
+        ArrayList<Note> newNotes = new ArrayList<>();
+        Set<String> ids = new HashSet<>();
+        for (Entry entry : entries) ids.add(entry.id);
+        for (int i = 0; i < incomingEntries.length(); i++) {
+            Entry entry = readEntry(incomingEntries.getJSONObject(i));
+            if (entry.id.isEmpty() || entry.title.trim().isEmpty()) throw new JSONException("Invalid entry");
+            if (entry.weekly && (entry.event || entry.time != null || entry.repeat != Repeat.NONE ||
+                    !weekStart(entry.date).equals(entry.date))) throw new JSONException("Invalid weekly entry");
+            if (ids.add(entry.id)) newEntries.add(entry);
+        }
+        ids.clear();
+        for (Note note : notes) ids.add(note.id);
+        for (int i = 0; i < incomingNotes.length(); i++) {
+            Note note = readNote(incomingNotes.getJSONObject(i));
+            if (note.id.isEmpty()) throw new JSONException("Invalid note");
+            if (ids.add(note.id)) newNotes.add(note);
+        }
+        ArrayList<Entry> mergedEntries = new ArrayList<>();
+        for (Entry entry : entries) mergedEntries.add(entry.copy());
+        mergedEntries.addAll(newEntries);
+        rollover(mergedEntries, LocalDate.now());
+        ArrayList<Note> mergedNotes = new ArrayList<>(notes);
+        mergedNotes.addAll(newNotes);
+        JSONArray serializedEntries = new JSONArray();
+        JSONArray serializedNotes = new JSONArray();
+        for (Entry entry : mergedEntries) serializedEntries.put(writeEntry(entry));
+        for (Note note : mergedNotes) serializedNotes.put(writeNote(note));
+        String merged = new JSONObject().put("entries", serializedEntries).put("notes", serializedNotes).toString();
+        if (!preferences.edit().putString("data", merged).commit()) throw new JSONException("Save failed");
+        savedData = merged;
+        entries.clear();
+        entries.addAll(mergedEntries);
+        notes.clear();
+        notes.addAll(mergedNotes);
+        return newEntries.size() + " / " + newNotes.size();
+    }
+
     boolean isCurrent() {
         return savedData.equals(preferences.getString("data", "{}"));
     }
@@ -193,6 +248,7 @@ final class PlannerStore {
     private static Entry readEntry(JSONObject item) throws JSONException {
         Entry entry = new Entry(item.getBoolean("event"), LocalDate.parse(item.getString("date")));
         entry.id = item.getString("id");
+        entry.weekly = item.optBoolean("weekly");
         entry.title = item.getString("title");
         if (!item.optString("time").isEmpty()) entry.time = LocalTime.parse(item.getString("time"));
         entry.anchor = LocalDate.parse(item.optString("anchor", entry.date.toString()));
@@ -207,7 +263,7 @@ final class PlannerStore {
     }
 
     private static JSONObject writeEntry(Entry entry) throws JSONException {
-        return new JSONObject().put("id", entry.id).put("event", entry.event)
+        return new JSONObject().put("id", entry.id).put("event", entry.event).put("weekly", entry.weekly)
                 .put("title", entry.title).put("date", entry.date.toString())
                 .put("time", entry.time == null ? "" : entry.time.toString())
                 .put("anchor", entry.anchor.toString()).put("done", entry.done)
@@ -256,10 +312,29 @@ final class PlannerStore {
         return task;
     }
 
+    static final String BIRTHDAY = "\u0414\u0435\u043d\u044c \u0440\u043e\u0436\u0434\u0435\u043d\u0438\u044f";
+
+    static boolean eventOn(Entry entry, LocalDate day) {
+        if (!entry.event) return false;
+        if (BIRTHDAY.equals(entry.category))
+            return day.getYear() >= entry.anchor.getYear() && entry.anchor.withYear(day.getYear()).equals(day);
+        return entry.date.equals(day);
+    }
+
+    static LocalDate weekStart(LocalDate date) {
+        return date.minusDays(date.getDayOfWeek().getValue() - 1);
+    }
+
     static boolean rollover(ArrayList<Entry> entries, LocalDate today) {
-        boolean changed = false;
+        boolean changed = entries.removeIf(entry -> !entry.event &&
+                (entry.weekly ? entry.date.isBefore(weekStart(today)) : entry.done && entry.date.isBefore(today)));
         for (Entry entry : entries) {
-            if (!entry.event && !entry.done && entry.date.isBefore(today)) {
+            if (entry.event && BIRTHDAY.equals(entry.category) && entry.date.isBefore(today)) {
+                LocalDate next = entry.anchor.withYear(today.getYear());
+                if (next.isBefore(today)) next = entry.anchor.withYear(today.getYear() + 1);
+                entry.date = next;
+                changed = true;
+            } else if (!entry.event && !entry.weekly && !entry.done && entry.date.isBefore(today)) {
                 entry.date = today;
                 changed = true;
             }
@@ -269,14 +344,14 @@ final class PlannerStore {
 
     static ArrayList<Entry> tasksForDay(ArrayList<Entry> entries, LocalDate date) {
         ArrayList<Entry> tasks = new ArrayList<>();
-        for (Entry entry : entries) if (!entry.event && entry.date.equals(date)) tasks.add(entry);
+        for (Entry entry : entries) if (!entry.event && !entry.weekly && entry.date.equals(date)) tasks.add(entry);
         tasks.sort(Comparator.comparing(entry -> entry.time, Comparator.nullsLast(Comparator.naturalOrder())));
         return tasks;
     }
 
     static boolean setCompletion(ArrayList<Entry> entries, String id, LocalDate day, boolean completed) {
         for (Entry entry : entries) {
-            if (!entry.event && entry.id.equals(id) && entry.date.equals(day) && entry.done != completed) {
+            if (!entry.event && !entry.weekly && entry.id.equals(id) && entry.date.equals(day) && entry.done != completed) {
                 toggle(entries, entry, day);
                 return true;
             }
@@ -286,7 +361,7 @@ final class PlannerStore {
 
     static ArrayList<Entry> widgetTasks(Context context, LocalDate date) {
         PlannerStore store = new PlannerStore(context);
-        rollover(store.entries, date);
+        if (rollover(store.entries, date)) store.save();
         return tasksForDay(store.entries, date);
     }
 
@@ -309,6 +384,7 @@ final class PlannerStore {
 
     static void toggle(ArrayList<Entry> entries, Entry task, LocalDate today) {
         task.done = !task.done;
+        if (task.weekly) return;
         if (!task.done) {
             entries.removeIf(next -> next.previous.equals(task.id) && !next.done && !next.edited);
             if (task.date.isBefore(today)) task.date = today;

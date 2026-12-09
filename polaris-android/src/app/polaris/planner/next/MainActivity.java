@@ -1,4 +1,4 @@
-package app.polaris.planner;
+package app.polaris.planner.next;
 
 import android.Manifest;
 import android.app.Activity;
@@ -55,11 +55,11 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.function.Consumer;
 
-import app.polaris.planner.PlannerStore.Entry;
-import app.polaris.planner.PlannerStore.Line;
-import app.polaris.planner.PlannerStore.Note;
-import app.polaris.planner.PlannerStore.Repeat;
-import app.polaris.planner.PlannerStore.Template;
+import app.polaris.planner.next.PlannerStore.Entry;
+import app.polaris.planner.next.PlannerStore.Line;
+import app.polaris.planner.next.PlannerStore.Note;
+import app.polaris.planner.next.PlannerStore.Repeat;
+import app.polaris.planner.next.PlannerStore.Template;
 
 public final class MainActivity extends Activity {
     private static final int BACKGROUND = 0xfff2f3f9;
@@ -83,7 +83,7 @@ public final class MainActivity extends Activity {
     private static final int NOTIFICATION_REQUEST = 4;
 
     private enum Page {
-        TODAY("Сегодня", "☀"), CALENDAR("Календарь", "▦"), NOTES("Заметки", "▤");
+        TODAY("Сегодня", "☀"), WEEK("\u041d\u0435\u0434\u0435\u043b\u044f", "\u25a6"), CALENDAR("Календарь", "▦"), NOTES("Заметки", "▤");
         final String label;
         final String icon;
         Page(String label, String icon) { this.label = label; this.icon = icon; }
@@ -117,6 +117,7 @@ public final class MainActivity extends Activity {
     private TaskFilter filter = TaskFilter.ALL;
     private boolean agenda;
     private Template noteFilter;
+    private final Set<String> expandedEntries = new HashSet<>();
     private final Set<String> expandedNotes = new HashSet<>();
     private String noteQuery = "";
     private String quickDraft = "";
@@ -228,6 +229,68 @@ public final class MainActivity extends Activity {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
     }
 
+    private static final int EXPORT_BACKUP = 410;
+    private static final int IMPORT_BACKUP = 411;
+
+    private void backupMenu() {
+        new AlertDialog.Builder(this)
+                .setTitle("\u0420\u0435\u0437\u0435\u0440\u0432\u043d\u0430\u044f \u043a\u043e\u043f\u0438\u044f")
+                .setItems(new String[]{"\u042d\u043a\u0441\u043f\u043e\u0440\u0442 JSON", "\u0418\u043c\u043f\u043e\u0440\u0442 JSON"}, (dialog, choice) -> {
+                    Intent intent = new Intent(choice == 0 ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType(choice == 0 ? "application/json" : "*/*");
+                    if (choice == 0) intent.putExtra(Intent.EXTRA_TITLE, "Polaris-" + LocalDate.now() + ".json");
+                    startActivityForResult(intent, choice == 0 ? EXPORT_BACKUP : IMPORT_BACKUP);
+                }).show();
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if ((request != EXPORT_BACKUP && request != IMPORT_BACKUP) || result != RESULT_OK ||
+                data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        try {
+            refreshExternalChanges();
+            if (request == EXPORT_BACKUP) {
+                try (java.io.OutputStream stream = getContentResolver().openOutputStream(uri, "wt")) {
+                    if (stream == null) throw new java.io.IOException("No output");
+                    stream.write(store.exportData().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                }
+                announce("\u041a\u043e\u043f\u0438\u044f \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0430");
+            } else {
+                final String json;
+                try (java.io.InputStream stream = getContentResolver().openInputStream(uri);
+                     java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream()) {
+                    if (stream == null) throw new java.io.IOException("No input");
+                    byte[] bytes = new byte[8192];
+                    int read;
+                    while ((read = stream.read(bytes)) != -1) {
+                        if (buffer.size() + read > 16 * 1024 * 1024) throw new java.io.IOException("File too large");
+                        buffer.write(bytes, 0, read);
+                    }
+                    json = new String(buffer.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+                }
+                new AlertDialog.Builder(this).setTitle("\u0418\u043c\u043f\u043e\u0440\u0442 JSON")
+                        .setMessage("\u0414\u043e\u0431\u0430\u0432\u0438\u0442\u044c \u043d\u043e\u0432\u044b\u0435 \u0437\u0430\u043f\u0438\u0441\u0438? \u0421\u0443\u0449\u0435\u0441\u0442\u0432\u0443\u044e\u0449\u0438\u0435 \u043d\u0435 \u0431\u0443\u0434\u0443\u0442 \u0437\u0430\u043c\u0435\u043d\u0435\u043d\u044b.")
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(android.R.string.ok, (dialog, which) -> {
+                            try {
+                                refreshExternalChanges();
+                                store.importData(json);
+                                TodayWidget.refresh(this);
+                                schedule();
+                                render(true);
+                                announce("\u0414\u0430\u043d\u043d\u044b\u0435 \u0434\u043e\u0431\u0430\u0432\u043b\u0435\u043d\u044b");
+                            } catch (Exception failure) {
+                                announce("\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0438\u043c\u043f\u043e\u0440\u0442\u0438\u0440\u043e\u0432\u0430\u0442\u044c JSON");
+                            }
+                        }).show();
+            }
+        } catch (Exception failure) {
+            announce("\u041e\u0448\u0438\u0431\u043a\u0430 \u0440\u0435\u0437\u0435\u0440\u0432\u043d\u043e\u0433\u043e \u043a\u043e\u043f\u0438\u0440\u043e\u0432\u0430\u043d\u0438\u044f");
+        }
+    }
+
     private void buildShell() {
         root = column();
         root.setBackgroundColor(BACKGROUND);
@@ -241,6 +304,10 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams nameParams = wrap();
         nameParams.leftMargin = dp(9);
         brand.addView(name, nameParams);
+        brand.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        Button backup = button("\u21c5", SOFT, DEEP, this::backupMenu);
+        backup.setContentDescription("\u0420\u0435\u0437\u0435\u0440\u0432\u043d\u0430\u044f \u043a\u043e\u043f\u0438\u044f");
+        brand.addView(backup, new LinearLayout.LayoutParams(dp(44), dp(40)));
         root.addView(brand, new LinearLayout.LayoutParams(-1, dp(52)));
 
         scroll = new ScrollView(this);
@@ -290,12 +357,13 @@ public final class MainActivity extends Activity {
                         page = option;
                         render(false);
                     });
-            button.setTextSize(13);
+            button.setTextSize(12);
             button.setContentDescription(option.label);
             button.setSelected(active);
             navigation.addView(button, new LinearLayout.LayoutParams(0, dp(54), 1));
         }
         switch (page) {
+            case WEEK: weekPage(); break;
             case CALENDAR: calendarPage(); break;
             case NOTES: notesPage(); break;
             default: todayPage();
@@ -459,7 +527,7 @@ public final class MainActivity extends Activity {
     private ArrayList<Entry> items(LocalDate day, boolean events) {
         if (!events) return PlannerStore.tasksForDay(store.entries, day);
         ArrayList<Entry> result = new ArrayList<>();
-        for (Entry entry : store.entries) if (entry.event == events && entry.date.equals(day)) result.add(entry);
+        for (Entry entry : store.entries) if (PlannerStore.eventOn(entry, day)) result.add(entry);
         result.sort(BY_TIME);
         return result;
     }
@@ -503,8 +571,18 @@ public final class MainActivity extends Activity {
             detail = entry.category;
             if (entry.repeat != Repeat.NONE) detail += (detail.isEmpty() ? "" : " · ") + entry.repeat.label;
         }
+        if (entry.event && !entry.category.isEmpty()) detail += " · " + entry.category;
         if (!detail.isEmpty()) label.addView(text(detail, 13, MUTED, false));
-        if (!entry.event && !entry.done && entry.date.equals(today)) {
+        if (!entry.detail.isEmpty()) {
+            Button expand = button(expandedEntries.contains(entry.id) ? "\u2303" : "\u2304", SOFT, DEEP, () -> {
+                if (!expandedEntries.add(entry.id)) expandedEntries.remove(entry.id);
+                render(true);
+            });
+            expand.setContentDescription("\u041e\u043f\u0438\u0441\u0430\u043d\u0438\u0435");
+            label.addView(expand, wrap());
+            if (expandedEntries.contains(entry.id)) label.addView(text(entry.detail, 14, INK, false));
+        }
+        if (!entry.event && !entry.weekly && !entry.done && entry.date.equals(today)) {
             Button postpone = button("На завтра", SOFT, DEEP, () -> {
                 entry.date = today.plusDays(1);
                 entry.edited = !entry.previous.isEmpty();
@@ -520,7 +598,7 @@ public final class MainActivity extends Activity {
         item.addView(label, weight(1));
         if (!entry.event && entry.time != null) item.addView(text(CLOCK.format(entry.time), 13, MUTED, true));
         if (!entry.event) {
-            Button edit = button("⋯", WHITE, MUTED, () -> editEntry(false, entry, entry.date));
+            Button edit = button("⋯", WHITE, MUTED, () -> { if (entry.weekly) editWeekly(entry); else editEntry(false, entry, entry.date); });
             edit.setContentDescription("Изменить дело: " + entry.title);
             edit.setPadding(0, 0, 0, 0);
             item.addView(edit, new LinearLayout.LayoutParams(dp(44), dp(44)));
@@ -529,6 +607,62 @@ public final class MainActivity extends Activity {
         View divider = new View(this);
         divider.setBackgroundColor(LINE);
         parent.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
+    }
+
+    private void weekPage() {
+        LocalDate monday = PlannerStore.weekStart(today);
+        header("\u041d\u0435\u0434\u0435\u043b\u044f", DAY.format(monday) + " – " + DAY.format(monday.plusDays(6)),
+                "+ \u041d\u043e\u0432\u043e\u0435 \u0434\u0435\u043b\u043e", () -> editWeekly(null));
+        LinearLayout undated = card();
+        addHeading(undated, "\u041d\u0430 \u043d\u0435\u0434\u0435\u043b\u044e");
+        boolean any = false;
+        for (Entry entry : store.entries) {
+            if (entry.weekly && entry.date.equals(monday)) {
+                addEntryRow(undated, entry, false);
+                any = true;
+            }
+        }
+        if (!any) empty(undated, "\u041f\u043e\u043a\u0430 \u043d\u0435\u0442 \u0434\u0435\u043b");
+        addBlock(body, undated, 13);
+        for (int i = 0; i < 7; i++) {
+            LocalDate day = monday.plusDays(i);
+            LinearLayout section = card();
+            addHeading(section, TODAY.format(day));
+            ArrayList<Entry> tasks = items(day, false);
+            ArrayList<Entry> events = items(day, true);
+            for (Entry entry : events) addEntryRow(section, entry, false);
+            for (Entry entry : tasks) addEntryRow(section, entry, false);
+            if (tasks.isEmpty() && events.isEmpty()) empty(section, "\u041d\u0435\u0442 \u0434\u0435\u043b \u0438 \u0441\u043e\u0431\u044b\u0442\u0438\u0439");
+            addBlock(body, section, 13);
+        }
+    }
+
+    private void editWeekly(Entry original) {
+        Entry draft = original == null ? new Entry(false, PlannerStore.weekStart(today)) : original.copy();
+        draft.weekly = true;
+        LinearLayout fields = dialogFields();
+        EditText title = input("\u041d\u043e\u0432\u043e\u0435 \u0434\u0435\u043b\u043e", draft.title, false, 140);
+        field(fields, "\u041d\u0430\u0437\u0432\u0430\u043d\u0438\u0435", title);
+        EditText detail = input("\u041d\u0435\u043e\u0431\u044f\u0437\u0430\u0442\u0435\u043b\u044c\u043d\u043e", draft.detail, true, 8000);
+        field(fields, "\u041e\u043f\u0438\u0441\u0430\u043d\u0438\u0435", detail);
+        AlertDialog dialog = showEditor("\u0414\u0435\u043b\u043e \u043d\u0430 \u043d\u0435\u0434\u0435\u043b\u044e", fields, original == null ? null : () -> {
+            store.entries.removeIf(entry -> entry.id.equals(original.id));
+            persist();
+            render(true);
+        });
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            draft.title = value(title);
+            if (draft.title.isEmpty()) { title.setError("\u0412\u0432\u0435\u0434\u0438\u0442\u0435 \u043d\u0430\u0437\u0432\u0430\u043d\u0438\u0435"); return; }
+            draft.detail = value(detail);
+            if (!draft.date.equals(PlannerStore.weekStart(LocalDate.now()))) { dialog.dismiss(); return; }
+            Entry latest = original == null ? null : findEntry(original.id);
+            if (original != null && latest == null) { dialog.dismiss(); return; }
+            if (latest == null) store.entries.add(draft);
+            else { draft.done = latest.done; store.entries.set(store.entries.indexOf(latest), draft); }
+            persist();
+            dialog.dismiss();
+            render(true);
+        });
     }
 
     private void calendarPage() {
@@ -589,8 +723,8 @@ public final class MainActivity extends Activity {
 
     private View dayTile(LocalDate date, YearMonth month) {
         boolean active = date.equals(selected);
-        boolean events = store.entries.stream().anyMatch(entry -> entry.event && entry.date.equals(date));
-        boolean tasks = store.entries.stream().anyMatch(entry -> !entry.event && entry.date.equals(date));
+        boolean events = store.entries.stream().anyMatch(entry -> PlannerStore.eventOn(entry, date));
+        boolean tasks = store.entries.stream().anyMatch(entry -> !entry.event && !entry.weekly && entry.date.equals(date));
         int color = active ? WHITE : YearMonth.from(date).equals(month) ? INK : MUTED;
         int fill = active ? PURPLE : date.equals(today) ? SOFT : WHITE;
         LinearLayout cell = column();
@@ -660,16 +794,16 @@ public final class MainActivity extends Activity {
         field(fields, "Напомнить за, мин", reminder);
         addBlock(fields, text("Для записей со временем. 120 минут = 2 часа, 0 = в момент начала.", 13, MUTED, false), 10);
 
-        EditText detail;
+        EditText detail = input("\u041d\u0435\u043e\u0431\u044f\u0437\u0430\u0442\u0435\u043b\u044c\u043d\u043e", draft.detail, true, 8000);
+        field(fields, "\u041e\u043f\u0438\u0441\u0430\u043d\u0438\u0435", detail);
         Spinner repeat;
         Spinner category;
         if (event) {
-            detail = input("Место или детали события", draft.detail, true, 8000);
-            field(fields, "Описание", detail);
             repeat = null;
-            category = null;
+            category = spinner(new String[]{"\u041e\u0431\u044b\u0447\u043d\u043e\u0435", PlannerStore.BIRTHDAY},
+                    PlannerStore.BIRTHDAY.equals(draft.category) ? 1 : 0);
+            field(fields, "\u041a\u0430\u0442\u0435\u0433\u043e\u0440\u0438\u044f", category);
         } else {
-            detail = null;
             String[] repeats = java.util.Arrays.stream(Repeat.values()).map(option -> option.label).toArray(String[]::new);
             repeat = spinner(repeats, draft.repeat.ordinal());
             category = spinner(CATEGORIES, Math.max(0, java.util.Arrays.asList(CATEGORIES).indexOf(draft.category)));
@@ -705,7 +839,12 @@ public final class MainActivity extends Activity {
                 draft.done = latest.done;
                 if (draft.date.equals(original.date)) draft.date = latest.date;
             }
-            if (event) draft.detail = value(detail);
+            draft.detail = value(detail);
+            if (event) {
+                draft.category = category.getSelectedItemPosition() == 1 ? PlannerStore.BIRTHDAY : "";
+                if (latest == null || !draft.date.equals(latest.date) || !draft.category.equals(latest.category))
+                    draft.anchor = draft.date;
+            }
             else {
                 draft.repeat = Repeat.values()[repeat.getSelectedItemPosition()];
                 int index = category.getSelectedItemPosition();

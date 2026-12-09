@@ -1,4 +1,4 @@
-package app.polaris.planner;
+package app.polaris.planner.next;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -96,6 +96,32 @@ public final class NativePlannerCheck {
         equal(true, PlannerStore.setCompletion(widgetEntries, throughWidget.id, today, false),
                 "widget can restore a completed task");
         equal(4, widgetEntries.size(), "undo removes the untouched repeated task");
+        ArrayList<PlannerStore.Entry> cleanup = new ArrayList<>();
+        PlannerStore.Entry oldDone = new PlannerStore.Entry(false, today.minusDays(1));
+        oldDone.done = true;
+        PlannerStore.Entry oldOpen = new PlannerStore.Entry(false, today.minusDays(1));
+        PlannerStore.Entry todayDone = new PlannerStore.Entry(false, today);
+        todayDone.done = true;
+        PlannerStore.Entry future = new PlannerStore.Entry(false, today.plusDays(2));
+        PlannerStore.Entry week = new PlannerStore.Entry(false, PlannerStore.weekStart(today));
+        week.weekly = true;
+        PlannerStore.Entry expiredWeek = new PlannerStore.Entry(false, week.date.minusWeeks(1));
+        expiredWeek.weekly = true;
+        PlannerStore.Entry birthday = new PlannerStore.Entry(true, today.minusYears(1));
+        birthday.category = PlannerStore.BIRTHDAY;
+        cleanup.addAll(java.util.Arrays.asList(oldDone, oldOpen, todayDone, future, week, expiredWeek, birthday));
+        PlannerStore.rollover(cleanup, today);
+        equal(false, cleanup.contains(oldDone), "past completed task removed");
+        equal(false, cleanup.contains(expiredWeek), "previous weekly task removed");
+        equal(true, cleanup.contains(todayDone), "today completed task retained");
+        equal(today, oldOpen.date, "past open task moved");
+        equal(today.plusDays(2), future.date, "future task unchanged");
+        equal(false, PlannerStore.tasksForDay(cleanup, week.date).contains(week), "weekly task hidden from calendar and widget");
+        equal(today, birthday.date, "annual birthday");
+        equal(today.minusYears(1), birthday.anchor, "birthday anchor preserved");
+        PlannerStore.rollover(cleanup, today.plusWeeks(1));
+        equal(false, cleanup.contains(week), "weekly task expires on new week");
+        equal(today.plusYears(1), birthday.date, "birthday rolls to next year");
         System.out.println("Passed: quick capture, recurrence, rollover, note search/copy and reminder offsets.");
         System.out.println("Passed: widget day filter, ordering, completion, undo and stale clicks.");
     }

@@ -1,4 +1,4 @@
-package app.polaris.planner;
+package app.polaris.planner.next;
 
 import android.content.Intent;
 import android.text.SpannableString;

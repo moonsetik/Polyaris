@@ -1,4 +1,4 @@
-package app.polaris.planner;
+package app.polaris.planner.next;
 
 import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;
@@ -18,7 +18,7 @@ public final class TodayWidget extends AppWidgetProvider {
     // Larger lists keep using the paged adapter to stay below Binder's limit.
     private static final int MAX_EMBEDDED_ROWS = 192;
     private static final int MAX_EMBEDDED_BYTES = 384 * 1024;
-    private static final String SET_COMPLETION = "app.polaris.planner.WIDGET_SET_COMPLETION";
+    private static final String SET_COMPLETION = "app.polaris.planner.next.WIDGET_SET_COMPLETION";
     static final String TASK_ID = "widget_task_id";
     static final String CHECKED = "widget_checked";
     static final String DISPLAY_DAY = "widget_display_day";

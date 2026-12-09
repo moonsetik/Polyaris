@@ -1,4 +1,4 @@
-package app.polaris.planner;
+package app.polaris.planner.next;
 
 import android.Manifest;
 import android.app.AlarmManager;
@@ -20,7 +20,7 @@ import java.time.format.DateTimeFormatter;
 
 public final class PlannerAlarm extends BroadcastReceiver {
     static final String CHANNEL = "planner_reminders";
-    private static final String WAKE = "app.polaris.planner.WAKE";
+    private static final String WAKE = "app.polaris.planner.next.WAKE";
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm");
 
     static boolean canNotify(Context context) {
@@ -47,7 +47,7 @@ public final class PlannerAlarm extends BroadcastReceiver {
         ZoneId zone = ZoneId.systemDefault();
         LocalDate today = LocalDate.now(zone);
         Instant midnight = today.plusDays(1).atStartOfDay(zone).toInstant();
-        Instant next = TodayWidget.hasWidgets(context) ? midnight : null;
+        Instant next = midnight;
         if (canNotify(context)) {
             for (PlannerStore.Entry entry : store.entries) {
                 Instant at = entry.reminderAt(zone);
